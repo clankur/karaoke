@@ -130,7 +130,8 @@ class TestE2EHindiPipeline:
         """Real-world case: syncedlyrics returns plain text (no timestamps) for Hindi.
 
         When lyrics have no LRC timestamps, the pipeline uses whisper align()
-        with the plain text. If that fails, it falls back to transcribe().
+        with the plain text. If that fails, it falls back to Cohere transcribe
+        then aligns the transcribed text with stable_whisper.
         This exercises the plain-text alignment path (lines 80-94 of align.py).
         """
         # --- Stage 1: Lyrics fetch returns plain text (no timestamps) ---
@@ -146,29 +147,35 @@ class TestE2EHindiPipeline:
         vocals_path = tmp_path / "vocals.wav"
         vocals_path.write_bytes(b"\x00" * 100)
 
-        # Mock whisper: align() fails, transcribe() returns word-level results
+        # Mock whisper: first align() (with lyrics) fails,
+        # second align() (with Cohere text) returns word-level results
         mock_model = MagicMock()
-        mock_model.align.side_effect = Exception("expected argument for language")
 
-        # Build a fake transcription result with segments/words
         mock_word1 = MagicMock(word="Balam", start=0.0, end=0.5)
         mock_word2 = MagicMock(word="pichkari", start=0.5, end=1.0)
         mock_word3 = MagicMock(word="jo", start=1.0, end=1.2)
         mock_word4 = MagicMock(word="tune", start=1.2, end=1.5)
         mock_segment = MagicMock(words=[mock_word1, mock_word2, mock_word3, mock_word4])
         mock_result = MagicMock(segments=[mock_segment])
-        mock_model.transcribe.return_value = mock_result
 
-        with patch("karaoke.align.stable_whisper.load_model", return_value=mock_model):
+        mock_model.align.side_effect = [
+            Exception("expected argument for language"),
+            mock_result,
+        ]
+
+        with (
+            patch("karaoke.align.stable_whisper.load_model", return_value=mock_model),
+            patch("karaoke.align.cohere_transcribe", return_value="Balam pichkari jo tune") as mock_cohere,
+        ):
             alignment = align(vocals_path, lyrics=lyrics, language="hi")
 
-        # align() was tried with plain text, failed, fell back to transcribe()
-        mock_model.align.assert_called_once()
-        mock_model.transcribe.assert_called_once()
+        # align() was tried with plain text, failed, fell back to Cohere + align
+        assert mock_model.align.call_count == 2
+        mock_cohere.assert_called_once_with(vocals_path, language="hi")
 
-        # language="hi" should be passed via _lang_kwargs (not as None)
-        transcribe_kwargs = mock_model.transcribe.call_args.kwargs
-        assert transcribe_kwargs.get("language") == "hi"
+        # language="hi" should be passed to the second align() call
+        second_align_kwargs = mock_model.align.call_args_list[1].kwargs
+        assert second_align_kwargs.get("language") == "hi"
 
         # Real _extract_words + _group_words_into_lines produced timed lines
         assert len(alignment.lines) > 0
@@ -288,9 +295,11 @@ class TestLangKwargs:
         mock_model = MagicMock()
         # Make align raise to test what kwargs were passed
         mock_model.align.side_effect = Exception("test")
-        mock_model.transcribe.side_effect = Exception("test")
 
-        with patch("karaoke.align.stable_whisper.load_model", return_value=mock_model):
+        with (
+            patch("karaoke.align.stable_whisper.load_model", return_value=mock_model),
+            patch("karaoke.align.cohere_transcribe", side_effect=RuntimeError("test")),
+        ):
             # With plain text lyrics (no synced) and language=None
             from karaoke.models import LyricsResult
 

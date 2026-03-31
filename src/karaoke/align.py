@@ -7,6 +7,7 @@ import stable_whisper
 
 from karaoke.models import AlignmentResult, LyricsResult, SyncedLine, TimedLine, TimedWord
 from karaoke.text_utils import tokenize_for_karaoke
+from karaoke.transcribe import transcribe as cohere_transcribe
 
 logger = logging.getLogger(__name__)
 
@@ -214,11 +215,12 @@ def _distribute_word_timing(
 
 
 def _transcribe(model, vocals_path: Path, language: str | None = None):
-    """Run whisper transcription as fallback."""
+    """Transcribe with Cohere, then align with stable_whisper for word timestamps."""
+    text = cohere_transcribe(vocals_path, language=language)
     try:
-        return model.transcribe(str(vocals_path), **_lang_kwargs(language))
+        return model.align(str(vocals_path), text, **_lang_kwargs(language))
     except Exception as e:
-        raise RuntimeError(f"stable-ts transcription failed: {e}") from e
+        raise RuntimeError(f"stable-ts alignment of transcribed text failed: {e}") from e
 
 
 def _group_words_into_lines(

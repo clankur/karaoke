@@ -190,13 +190,16 @@ class TestAlign:
         with pytest.raises(FileNotFoundError, match="Vocals file not found"):
             align(tmp_path / "missing.wav")
 
+    @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_successful_alignment(self, mock_stable_whisper, tmp_path):
+    def test_successful_alignment(self, mock_stable_whisper, mock_cohere, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
         mock_model = MagicMock()
         mock_stable_whisper.load_model.return_value = mock_model
+
+        mock_cohere.return_value = "hello world"
 
         mock_word1 = MagicMock()
         mock_word1.word = "hello"
@@ -213,23 +216,25 @@ class TestAlign:
 
         mock_result = MagicMock()
         mock_result.segments = [mock_segment]
-        mock_model.transcribe.return_value = mock_result
+        mock_model.align.return_value = mock_result
 
         result = align(vocals, model_size="tiny", words_per_line=7)
         assert len(result.lines) == 1
         assert len(result.lines[0].words) == 2
         assert result.lines[0].text == "hello world"
+        mock_cohere.assert_called_once()
 
+    @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_transcription_failure_raises(self, mock_stable_whisper, tmp_path):
+    def test_transcription_failure_raises(self, mock_stable_whisper, mock_cohere, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
         mock_model = MagicMock()
         mock_stable_whisper.load_model.return_value = mock_model
-        mock_model.transcribe.side_effect = Exception("model error")
+        mock_cohere.side_effect = RuntimeError("Cohere transcription failed")
 
-        with pytest.raises(RuntimeError, match="stable-ts transcription failed"):
+        with pytest.raises(RuntimeError, match="Cohere transcription failed"):
             align(vocals)
 
     @patch("karaoke.align.stable_whisper")
@@ -259,15 +264,14 @@ class TestAlign:
         mock_model.transcribe.assert_not_called()
         assert result.lines[0].text == "hello"
 
+    @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_falls_back_to_transcribe_when_align_fails(self, mock_stable_whisper, tmp_path):
+    def test_falls_back_to_transcribe_when_align_fails(self, mock_stable_whisper, mock_cohere, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
         mock_model = MagicMock()
         mock_stable_whisper.load_model.return_value = mock_model
-
-        mock_model.align.side_effect = Exception("alignment failed")
 
         mock_word = MagicMock()
         mock_word.word = "fallback"
@@ -279,11 +283,14 @@ class TestAlign:
 
         mock_result = MagicMock()
         mock_result.segments = [mock_segment]
-        mock_model.transcribe.return_value = mock_result
+
+        # First align (with lyrics) fails, second align (with Cohere text) succeeds
+        mock_model.align.side_effect = [Exception("alignment failed"), mock_result]
+        mock_cohere.return_value = "fallback text"
 
         lyrics = LyricsResult(plain_text="some lyrics")
         result = align(vocals, lyrics=lyrics)
-        mock_model.transcribe.assert_called_once()
+        mock_cohere.assert_called_once()
         assert result.lines[0].text == "fallback"
 
     @patch("karaoke.align.stable_whisper")
@@ -391,14 +398,17 @@ class TestAlign:
         mock_model.align.assert_called_once()
         assert mock_model.align.call_args.kwargs.get("language") == "ja"
 
+    @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_language_passed_to_transcribe(self, mock_stable_whisper, tmp_path):
-        """Language parameter is forwarded to model.transcribe()."""
+    def test_language_passed_to_transcribe(self, mock_stable_whisper, mock_cohere, tmp_path):
+        """Language parameter is forwarded to Cohere transcribe and model.align()."""
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
         mock_model = MagicMock()
         mock_stable_whisper.load_model.return_value = mock_model
+
+        mock_cohere.return_value = "test text"
 
         mock_word = MagicMock()
         mock_word.word = "test"
@@ -408,15 +418,16 @@ class TestAlign:
         mock_segment.words = [mock_word]
         mock_result = MagicMock()
         mock_result.segments = [mock_segment]
-        mock_model.transcribe.return_value = mock_result
+        mock_model.align.return_value = mock_result
 
         align(vocals, language="hi")
 
-        mock_model.transcribe.assert_called_once()
-        assert mock_model.transcribe.call_args.kwargs.get("language") == "hi"
+        mock_cohere.assert_called_once_with(vocals, language="hi")
+        assert mock_model.align.call_args.kwargs.get("language") == "hi"
 
+    @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_language_omitted_by_default(self, mock_stable_whisper, tmp_path):
+    def test_language_omitted_by_default(self, mock_stable_whisper, mock_cohere, tmp_path):
         """When no language is specified, language kwarg is not passed at all.
 
         stable_whisper raises TypeError when language=None is passed explicitly
@@ -428,6 +439,8 @@ class TestAlign:
         mock_model = MagicMock()
         mock_stable_whisper.load_model.return_value = mock_model
 
+        mock_cohere.return_value = "test text"
+
         mock_word = MagicMock()
         mock_word.word = "test"
         mock_word.start = 0.0
@@ -436,8 +449,9 @@ class TestAlign:
         mock_segment.words = [mock_word]
         mock_result = MagicMock()
         mock_result.segments = [mock_segment]
-        mock_model.transcribe.return_value = mock_result
+        mock_model.align.return_value = mock_result
 
         align(vocals)
 
-        assert "language" not in mock_model.transcribe.call_args.kwargs
+        mock_cohere.assert_called_once_with(vocals, language=None)
+        assert "language" not in mock_model.align.call_args.kwargs
