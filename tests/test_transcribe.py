@@ -29,6 +29,7 @@ class TestTranscribe:
         mock_model.transcribe.assert_called_once_with(
             processor=mock_processor,
             audio_files=[str(audio)],
+            language="en",
         )
 
     @patch("karaoke.transcribe._load_model")
@@ -86,7 +87,8 @@ class TestTranscribe:
         )
 
     @patch("karaoke.transcribe._load_model")
-    def test_language_omitted_when_none(self, mock_load_model, tmp_path):
+    def test_language_defaults_to_english(self, mock_load_model, tmp_path):
+        """When no language is specified, defaults to 'en'."""
         audio = tmp_path / "vocals.wav"
         audio.touch()
 
@@ -95,8 +97,7 @@ class TestTranscribe:
         mock_load_model.return_value = (mock_model, mock_processor)
         mock_model.transcribe.return_value = ["test text"]
 
-        transcribe(audio, language=None)
+        transcribe(audio)
 
-        # language should NOT be in the kwargs when None
         call_kwargs = mock_model.transcribe.call_args.kwargs
-        assert "language" not in call_kwargs
+        assert call_kwargs["language"] == "en"

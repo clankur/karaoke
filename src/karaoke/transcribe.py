@@ -1,6 +1,7 @@
 """Transcription stage: transcribe audio to text using Cohere Transcribe."""
 
 import logging
+import os
 from pathlib import Path
 
 import torch
@@ -11,23 +12,36 @@ logger = logging.getLogger(__name__)
 MODEL_ID = "CohereLabs/cohere-transcribe-03-2026"
 
 
+def _get_hf_token() -> str | None:
+    """Read HuggingFace token from environment."""
+    return os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN")
+
+
 def _load_model():
     """Load the Cohere Transcribe model and processor."""
+    token = _get_hf_token()
+    if token is None:
+        raise RuntimeError(
+            "HuggingFace token not found. Set the HF_TOKEN environment variable. "
+            "The Cohere Transcribe model is a gated repo that requires authentication: "
+            "https://huggingface.co/CohereLabs/cohere-transcribe-03-2026"
+        )
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True)
+    processor = AutoProcessor.from_pretrained(MODEL_ID, trust_remote_code=True, token=token)
     model = AutoModelForSpeechSeq2Seq.from_pretrained(
-        MODEL_ID, trust_remote_code=True
+        MODEL_ID, trust_remote_code=True, token=token
     ).to(device)
     model.eval()
     return model, processor
 
 
-def transcribe(audio_path: Path, language: str | None = None) -> str:
+def transcribe(audio_path: Path, language: str = "en") -> str:
     """Transcribe audio to text using the Cohere Transcribe model.
 
     Args:
         audio_path: Path to audio file (wav, mp3, flac, ogg).
-        language: Language code (e.g. 'en', 'ja'). None for auto-detect.
+        language: ISO 639-1 language code (e.g. 'en', 'ja'). Required by the
+            Cohere model — it does not support auto-detection.
 
     Returns:
         Transcribed text string.
@@ -45,12 +59,13 @@ def transcribe(audio_path: Path, language: str | None = None) -> str:
     except Exception as e:
         raise RuntimeError(f"Failed to load Cohere Transcribe model: {e}") from e
 
-    logger.info("Transcribing audio with Cohere Transcribe")
+    logger.info("Transcribing audio with Cohere Transcribe (language=%s)", language)
     try:
-        kwargs = {"processor": processor, "audio_files": [str(audio_path)]}
-        if language is not None:
-            kwargs["language"] = language
-        texts = model.transcribe(**kwargs)
+        texts = model.transcribe(
+            processor=processor,
+            audio_files=[str(audio_path)],
+            language=language,
+        )
     except Exception as e:
         raise RuntimeError(f"Cohere transcription failed: {e}") from e
 

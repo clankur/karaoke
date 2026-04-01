@@ -190,9 +190,10 @@ class TestAlign:
         with pytest.raises(FileNotFoundError, match="Vocals file not found"):
             align(tmp_path / "missing.wav")
 
+    @patch("karaoke.align._detect_language", return_value="en")
     @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_successful_alignment(self, mock_stable_whisper, mock_cohere, tmp_path):
+    def test_successful_alignment(self, mock_stable_whisper, mock_cohere, mock_detect, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
@@ -223,10 +224,12 @@ class TestAlign:
         assert len(result.lines[0].words) == 2
         assert result.lines[0].text == "hello world"
         mock_cohere.assert_called_once()
+        mock_detect.assert_called_once()
 
+    @patch("karaoke.align._detect_language", return_value="en")
     @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_transcription_failure_raises(self, mock_stable_whisper, mock_cohere, tmp_path):
+    def test_transcription_failure_raises(self, mock_stable_whisper, mock_cohere, mock_detect, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
@@ -264,9 +267,10 @@ class TestAlign:
         mock_model.transcribe.assert_not_called()
         assert result.lines[0].text == "hello"
 
+    @patch("karaoke.align._detect_language", return_value="en")
     @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_falls_back_to_transcribe_when_align_fails(self, mock_stable_whisper, mock_cohere, tmp_path):
+    def test_falls_back_to_transcribe_when_align_fails(self, mock_stable_whisper, mock_cohere, mock_detect, tmp_path):
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
@@ -425,14 +429,11 @@ class TestAlign:
         mock_cohere.assert_called_once_with(vocals, language="hi")
         assert mock_model.align.call_args.kwargs.get("language") == "hi"
 
+    @patch("karaoke.align._detect_language", return_value="fr")
     @patch("karaoke.align.cohere_transcribe")
     @patch("karaoke.align.stable_whisper")
-    def test_language_omitted_by_default(self, mock_stable_whisper, mock_cohere, tmp_path):
-        """When no language is specified, language kwarg is not passed at all.
-
-        stable_whisper raises TypeError when language=None is passed explicitly
-        to a multilingual model, so we must omit it entirely for auto-detect.
-        """
+    def test_language_auto_detected_when_not_specified(self, mock_stable_whisper, mock_cohere, mock_detect, tmp_path):
+        """When no language is specified, whisper detects it from audio and passes to Cohere."""
         vocals = tmp_path / "vocals.wav"
         vocals.touch()
 
@@ -453,5 +454,6 @@ class TestAlign:
 
         align(vocals)
 
-        mock_cohere.assert_called_once_with(vocals, language=None)
-        assert "language" not in mock_model.align.call_args.kwargs
+        mock_detect.assert_called_once()
+        mock_cohere.assert_called_once_with(vocals, language="fr")
+        assert mock_model.align.call_args.kwargs.get("language") == "fr"

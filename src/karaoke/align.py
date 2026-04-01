@@ -32,6 +32,7 @@ def align(
     model_size: str = DEFAULT_MODEL_SIZE,
     words_per_line: int = WORDS_PER_LINE,
     language: str | None = None,
+    original_audio_path: Path | None = None,
 ) -> AlignmentResult:
     """Align lyrics to vocals with word-level timestamps.
 
@@ -45,6 +46,9 @@ def align(
         model_size: Whisper model size (tiny, base, small, medium, large).
         words_per_line: Max words per karaoke line.
         language: Language code (e.g. 'ja', 'ko', 'hi', 'en'). None for auto-detect.
+        original_audio_path: Path to the original full-mix audio. Used for
+            Cohere transcription (which hallucinates on separated vocals).
+            Falls back to vocals_path if not provided.
 
     Returns:
         AlignmentResult with timed lyrics lines.
@@ -55,6 +59,10 @@ def align(
     """
     if not vocals_path.exists():
         raise FileNotFoundError(f"Vocals file not found: {vocals_path}")
+
+    # Cohere transcription uses the full mix to avoid hallucinating from
+    # separation artifacts. Whisper alignment still uses isolated vocals.
+    transcription_audio = original_audio_path or vocals_path
 
     logger.info("Loading whisper model '%s'", model_size)
     model = stable_whisper.load_model(model_size)
@@ -84,10 +92,10 @@ def align(
             result = model.align(str(vocals_path), lyrics.plain_text, **_lang_kwargs(language))
         except Exception as e:
             logger.warning("Lyrics alignment failed, falling back to transcription: %s", e)
-            result = _transcribe(model, vocals_path, language=language)
+            result = _transcribe(model, transcription_audio, vocals_path, language=language)
     else:
         logger.info("No lyrics provided, transcribing vocals")
-        result = _transcribe(model, vocals_path, language=language)
+        result = _transcribe(model, transcription_audio, vocals_path, language=language)
 
     all_words = _extract_words(result)
     lines = _group_words_into_lines(all_words, words_per_line)
@@ -214,9 +222,54 @@ def _distribute_word_timing(
     return timed
 
 
-def _transcribe(model, vocals_path: Path, language: str | None = None):
-    """Transcribe with Cohere, then align with stable_whisper for word timestamps."""
-    text = cohere_transcribe(vocals_path, language=language)
+def _detect_language(model, vocals_path: Path) -> str:
+    """Detect audio language by sampling multiple segments of the audio.
+
+    Samples up to 3 non-overlapping 30-second chunks (start, middle, end)
+    to avoid misdetection from instrumental intros or outros.
+    """
+    import whisper
+
+    audio = whisper.load_audio(str(vocals_path))
+    sr = whisper.audio.SAMPLE_RATE
+    chunk_samples = whisper.audio.CHUNK_LENGTH * sr  # 30s in samples
+
+    total_samples = len(audio)
+    if total_samples <= chunk_samples:
+        offsets = [0]
+    elif total_samples <= 2 * chunk_samples:
+        offsets = [0, total_samples - chunk_samples]
+    else:
+        mid = (total_samples - chunk_samples) // 2
+        offsets = [0, mid, total_samples - chunk_samples]
+
+    votes: dict[str, float] = {}
+    for offset in offsets:
+        chunk = audio[offset : offset + chunk_samples]
+        chunk = whisper.pad_or_trim(chunk)
+        mel = whisper.log_mel_spectrogram(chunk).to(model.device)
+        _, probs = model.detect_language(mel)
+        top_lang = max(probs, key=probs.get)
+        votes[top_lang] = votes.get(top_lang, 0.0) + probs[top_lang]
+        logger.debug("Language detection at offset %ds: %s (%.2f)", offset // sr, top_lang, probs[top_lang])
+
+    lang = max(votes, key=votes.get)
+    logger.info("Detected language: %s (from %d samples)", lang, len(offsets))
+    return lang
+
+
+def _transcribe(model, audio_path: Path, vocals_path: Path, language: str | None = None):
+    """Transcribe with Cohere on full-mix audio, then align with stable_whisper on vocals.
+
+    Args:
+        model: Loaded stable_whisper model.
+        audio_path: Full-mix audio for Cohere transcription (avoids hallucinations).
+        vocals_path: Isolated vocals for whisper alignment (better word timing).
+        language: Language code; detected from audio if None.
+    """
+    if language is None:
+        language = _detect_language(model, audio_path)
+    text = cohere_transcribe(audio_path, language=language)
     try:
         return model.align(str(vocals_path), text, **_lang_kwargs(language))
     except Exception as e:

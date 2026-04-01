@@ -123,6 +123,7 @@ def _run_pipeline(
         model_size=whisper_model,
         words_per_line=words_per_line,
         language=language,
+        original_audio_path=dl.audio_path,
     )
 
     report("rendering", "Rendering karaoke video")
